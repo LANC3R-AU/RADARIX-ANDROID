@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">RADARIX</string>
+    <string name="toggle_playback">Play / Pause</string>
+</resources>
