@@ -4,17 +4,35 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-    <application android:icon="@drawable/radarix" android:label="RADARIX" android:theme="@android:style/Theme.Material.NoActionBar"
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <application android:name=".RadarApp" android:icon="@mipmap/radarix" android:label="RADARIX" android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true">
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/auto"/>
+        <activity android:theme="@style/Launch" android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
-        <service android:name=".RadioService" android:exported="false" android:foregroundServiceType="mediaPlayback">
             <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService"/>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="radarix" android:host="browse"/>
+                <data android:scheme="radarix" android:host="player"/>
+                <data android:scheme="radarix" android:host="saved"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".RadioTile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:label="RADARIX" android:icon="@drawable/signal" android:exported="true">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <receiver android:name=".RadioWidget" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget"/>
+        </receiver>
+        <service android:name=".RadioService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService"/><action android:name="android.media.browse.MediaBrowserService"/>
             </intent-filter>
         </service>
     </application>

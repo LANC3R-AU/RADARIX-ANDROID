@@ -1,102 +1,148 @@
 package com.radarix.app
 
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
-import org.json.JSONArray
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.session.*
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import androidx.media3.session.MediaLibraryService.LibraryParams
+import androidx.media3.session.MediaSession.ControllerInfo
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.guava.future
 
-class RadioService : MediaSessionService(), Player.Listener {
-    private lateinit var player: ExoPlayer
-    private lateinit var session: MediaSession
-    private val prefs by lazy { getSharedPreferences("radio", MODE_PRIVATE) }
-    private val handler = Handler(Looper.getMainLooper())
-    private var attempts = 0
-    private val reset = Runnable { attempts = 0 }
-    private val retry = Runnable {
-        prefs.edit().remove("retry").apply()
-        if (player.playWhenReady && prefs.getBoolean("reconnect", true)) {
-            player.seekToDefaultPosition()
-            player.prepare()
-        }
-    }
+data class Health(val id:String?=null,val playing:Boolean=false,val requested:Boolean=false,val status:String="Idle",
+ val format:String="",val retry:String="",val error:String="",val buffered:Long=0)
+class Engine {
+ val health=MutableStateFlow(Health())
+ val deadline=MutableStateFlow(0L)
+ fun sleep(minutes:Int){ deadline.value=if(minutes==0)0L else SystemClock.elapsedRealtime()+minutes*60000L }
+}
+fun retrySeconds(attempt:Int):Int?=if(attempt in 0..5)(1 shl attempt).coerceAtMost(30) else null
+fun recoverable(code:Int)=code in 2000..2002 || code in listOf(1002,1003,2004)
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    override fun onCreate() {
-        super.onCreate()
-        prefs.edit().remove("retry").apply()
-        player =
-            ExoPlayer.Builder(this)
-                .setAudioAttributes(AudioAttributes.DEFAULT, true)
-                .setHandleAudioBecomingNoisy(true)
-                .setWakeMode(C.WAKE_MODE_NETWORK)
-                .build()
-        player.addListener(this)
-        session = MediaSession.Builder(this, player).build()
-    }
+fun Channel.media(withUri:Boolean=false)=MediaItem.Builder().setMediaId(id)
+ .setMediaMetadata(MediaMetadata.Builder().setTitle(name).setArtist("RADARIX")
+ .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION).build())
+ .apply { if(withUri) setUri(url) }.build()
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) =
-        session.takeIf { controllerInfo.packageName == packageName || controllerInfo.isTrusted }
+private class Catalogue(private val repo:Repository,private val scope:CoroutineScope):MediaLibrarySession.Callback{
+ private val root=MediaItem.Builder().setMediaId("streams").setMediaMetadata(MediaMetadata.Builder()
+ .setTitle("Saved streams").setIsBrowsable(true).setIsPlayable(false).setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS).build()).build()
+ override fun onGetLibraryRoot(session:MediaLibrarySession,browser:ControllerInfo,params:LibraryParams?)=
+ Futures.immediateFuture(LibraryResult.ofItem(root,params))
+ private suspend fun streams()=withTimeoutOrNull(5000){repo.library.filterNotNull().first()?.direct}.orEmpty()
+ override fun onGetChildren(session:MediaLibrarySession,browser:ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+ val list=if(parentId==root.mediaId)streams() else emptyList()
+ val offset=(page.toLong()*pageSize).coerceIn(0,list.size.toLong()).toInt()
+ LibraryResult.ofItemList(list.drop(offset).take(pageSize.coerceAtLeast(0)).map { it.media() },params)
+ }
+ override fun onGetItem(session:MediaLibrarySession,browser:ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> = scope.future {
+ val item=if(mediaId==root.mediaId)root else streams().find{it.id==mediaId}?.media()
+ if(item==null) LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) else LibraryResult.ofItem(item,null)
+ }
+ override fun onAddMediaItems(session:MediaSession,controller:ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> = scope.future {
+ // Always resolve local IDs. Never follow a URI supplied by an external controller.
+ val allowed=streams().associateBy{it.id}
+ mediaItems.take(100).mapNotNull{allowed[it.mediaId]?.media(true)}
+ }
+}
 
-    private fun cancelRetry() {
-        handler.removeCallbacks(retry)
-        prefs.edit().remove("retry").apply()
-    }
+class RadioService:MediaLibraryService(),Player.Listener {
+ private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+ private val repo get()=(application as RadarApp).repository
+ private val engine get()=(application as RadarApp).engine
+ private lateinit var player:ExoPlayer
+ private lateinit var session:MediaLibrarySession
+ private var attempts=0
+ private var retry:Job?=null
+ private var stable:Job?=null
 
-    override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-        cancelRetry()
-        attempts = 0
-    }
-
-    override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
-        if (!ready) cancelRetry()
-    }
-
-    override fun onPlaybackStateChanged(state: Int) {
-        when (state) {
-            Player.STATE_ENDED -> scheduleRetry("Stream ended")
-            Player.STATE_BUFFERING -> cancelRetry()
-        }
-    }
-
-    override fun onPlayerError(error: PlaybackException) {
-        prefs.edit().putString("error", error.errorCodeName).apply()
-        if (
-            error.errorCode in 2000..2002 ||
-                error.errorCode == 2004 ||
-                error.errorCode == 1002 ||
-                error.errorCode == 1003
-        )
-            scheduleRetry(error.errorCodeName)
-    }
-
-    private fun scheduleRetry(reason: String) {
-        if (!player.playWhenReady || !prefs.getBoolean("reconnect", true) || attempts >= 6) return
-        val seconds = (1 shl attempts++).coerceAtMost(30)
-        prefs.edit().putString("retry", "$reason · retry $attempts/6 in ${seconds}s").apply()
-        handler.postDelayed(retry, seconds * 1000L)
-    }
-
-    override fun onIsPlayingChanged(isPlaying: Boolean) {
-        handler.removeCallbacks(reset)
-        if (!isPlaying) return
-        handler.postDelayed(reset, 30000)
-        val id = player.currentMediaItem?.mediaId ?: return
-        val history = JSONArray(prefs.getString("history", "[]"))
-        val ids = (0 until history.length()).map { history.getString(it) }
-        prefs
-            .edit()
-            .putString("history", JSONArray((listOf(id) + ids).distinct().take(40)).toString())
-            .apply()
-    }
-
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        player.removeListener(this)
-        session.release()
-        player.release()
-        super.onDestroy()
-    }
+ @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+ override fun onCreate(){
+ super.onCreate()
+ val options=repo.options
+ val control=object:DefaultLoadControl(){
+ override fun shouldContinueLoading(parameters:LoadControl.Parameters)=
+ parameters.bufferedDurationUs < options.value.buffer*1000000L && super.shouldContinueLoading(parameters)
+ }
+ player=ExoPlayer.Builder(this).setLoadControl(control).setAudioAttributes(AudioAttributes.DEFAULT,true)
+ .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
+ player.addListener(this)
+ session=MediaLibrarySession.Builder(this,player,Catalogue(repo,scope)).build()
+ scope.launch { engine.deadline.collectLatest { end->
+ if(end>0){ delay((end-SystemClock.elapsedRealtime()).coerceAtLeast(0));player.pause();engine.sleep(0) }
+ } }
+ scope.launch { repo.options.collect { if(!it.reconnect)cancelRetry() } }
+ scope.launch { repo.library.filterNotNull().map{it.direct}.distinctUntilChanged().collect{
+ session.notifyChildrenChanged("streams",it.size,null)
+ } }
+ }
+ override fun onGetSession(controllerInfo:ControllerInfo)=session.takeIf{
+ controllerInfo.packageName==packageName || controllerInfo.isTrusted || session.isAutomotiveController(controllerInfo) || session.isAutoCompanionController(controllerInfo)
+ }
+ private fun cancelRetry(){
+ retry?.cancel()
+ engine.health.update { it.copy(retry="") }
+ }
+ override fun onMediaItemTransition(item:MediaItem?,reason:Int){
+ cancelRetry();attempts=0
+ if(item==null) engine.sleep(0)
+ engine.health.value=Health(id=item?.mediaId)
+ }
+ override fun onPlayWhenReadyChanged(ready:Boolean,reason:Int){ if(!ready)cancelRetry() }
+ override fun onPlaybackStateChanged(state:Int){
+ when(state){
+ Player.STATE_ENDED->scheduleRetry()
+ Player.STATE_BUFFERING->cancelRetry()
+ }
+ }
+ override fun onPlayerError(error:PlaybackException){
+ engine.health.update{it.copy(error=error.errorCodeName)}
+ if(recoverable(error.errorCode))scheduleRetry()
+ }
+ private fun scheduleRetry(){
+ if(!player.playWhenReady || !repo.options.value.reconnect)return
+ val seconds=retrySeconds(attempts)?:return
+ attempts++
+ retry?.cancel()
+ engine.health.update{it.copy(retry="Retry $attempts of 6 in ${seconds}s")}
+ retry=scope.launch{
+ delay(seconds*1000L)
+ engine.health.update{it.copy(retry="")}
+ if(player.playWhenReady && repo.options.value.reconnect){ player.seekToDefaultPosition();player.prepare() }
+ }
+ }
+ override fun onIsPlayingChanged(isPlaying:Boolean){
+ stable?.cancel()
+ if(!isPlaying)return
+ val id=player.currentMediaItem?.mediaId?:return
+ scope.launch { runCatching{repo.record(id)}.onFailure{repo.error.value="Could not save history"} }
+ stable=scope.launch { delay(30000);attempts=0 }
+ }
+ @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+ override fun onEvents(player:Player,events:Player.Events){
+ val status=when{
+ player.currentMediaItem==null->"Idle"
+ player.playerError!=null->"Unavailable"
+ !player.playWhenReady->"Paused"
+ player.isPlaying->"Playing"
+ player.playbackState==Player.STATE_ENDED->"Ended"
+ player.playbackState==Player.STATE_BUFFERING->"Buffering"
+ else->"Waiting"
+ }
+ val format=this.player.audioFormat
+ engine.health.update{ it.copy(id=player.currentMediaItem?.mediaId,playing=player.isPlaying,requested=player.playWhenReady,
+ status=status,format=format?.let{f->listOfNotNull(f.sampleMimeType,f.sampleRate.takeIf{r->r>0}?.let{r->"$r Hz"}).joinToString(" · ")}.orEmpty(),
+ buffered=player.totalBufferedDuration)}
+ }
+ override fun onDestroy(){
+ scope.cancel();player.removeListener(this);session.release();player.release()
+ engine.health.value=Health();engine.sleep(0)
+ super.onDestroy()
+ }
 }

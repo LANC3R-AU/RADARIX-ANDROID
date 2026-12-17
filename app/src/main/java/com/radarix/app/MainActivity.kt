@@ -1,503 +1,197 @@
 package com.radarix.app
 
-import android.content.*
-import android.net.*
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.media3.common.*
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import kotlinx.coroutines.delay
-import org.json.JSONArray
-import org.json.JSONObject
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 
-private val teal = Color(0xFF53E6CB)
-private val ink = Color(0xFF091117)
-private val panel = Color(0xFF14232C)
-private val muted = Color(0xFFA4BBC4)
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        val prefs = getSharedPreferences("radio", MODE_PRIVATE)
-        prefs.getString("last_url", null)?.takeIf(::validStream)?.let {
-            prefs
-                .edit()
-                .putString("custom", JSONObject().put(it, "Saved stream").toString())
-                .remove("last_url")
-                .apply()
-        }
-        setContent {
-            MaterialTheme(
-                colorScheme =
-                    darkColorScheme(
-                        primary = teal,
-                        background = ink,
-                        surface = panel,
-                        secondaryContainer = Color(0xFF16524D),
-                        onSecondaryContainer = teal,
-                        onPrimary = ink,
-                    )
-            ) {
-                Radio(prefs)
-            }
-        }
-    }
+class MainActivity:ComponentActivity(){
+ override fun onCreate(savedInstanceState:Bundle?){
+ installSplashScreen()
+ super.onCreate(savedInstanceState)
+ enableEdgeToEdge()
+ val app=application as RadarApp
+ setContent{
+ val vm=viewModel<RadioModel>(factory=viewModelFactory {initializer{RadioModel(app,app.repository,app.engine)}})
+ LaunchedEffect(vm){
+ if(savedInstanceState==null)when(intent.data?.host){
+ "browse"->vm.browse(intent.data?.getQueryParameter("region")?.takeIf{it in regions}?:"All regions")
+ "player"->vm.page.value=Page.Player
+ "saved"->vm.page.value=Page.Saved
+ }
+ }
+ Shell(vm)
+ }
+ }
 }
 
-private fun Context.network(): String {
-    val manager = getSystemService(ConnectivityManager::class.java)
-    val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return "Offline"
-    val type =
-        when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile"
-            else -> "Network"
-        }
-    return "$type · " +
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) "Internet validated"
-        else "Internet unverified"
+private val tabs=mapOf(Page.Home to Icons.Default.Home,Page.Browse to Icons.Default.Search,Page.Map to Icons.Default.Place,Page.Saved to Icons.Default.Favorite)
+val accent @Composable get()=MaterialTheme.colorScheme.primary
+val muted @Composable get()=MaterialTheme.colorScheme.onSurfaceVariant
+@Composable fun Label(text:String)=Text(text.uppercase(),color=accent,letterSpacing=1.6.sp,style=MaterialTheme.typography.labelMedium)
+@Composable fun Choices(items:List<String>,selected:String,change:(String)->Unit){
+ Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+ items.forEach{FilterChip(selected==it,{change(it)},{Text(it)})}
+ }
+}
+@Composable fun Select(title:String,items:List<String>,change:(String)->Unit){
+ var expanded by remember{mutableStateOf(false)}
+ Box{
+ OutlinedButton({expanded=true}){Text(title);Icon(Icons.Default.ArrowDropDown,null)}
+ DropdownMenu(expanded,{expanded=false}){
+ items.forEach{DropdownMenuItem({Text(it)},{expanded=false;change(it)})}
+ }
+ }
 }
 
-@Composable
-private fun Radio(prefs: SharedPreferences) {
-    val context = LocalContext.current
-    var controller by remember { mutableStateOf<MediaController?>(null) }
-    var revision by remember { mutableIntStateOf(0) }
-    var failure by remember { mutableStateOf("") }
-    DisposableEffect(context) {
-        val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
-        prefs.registerOnSharedPreferenceChangeListener(observer)
-        val future =
-            MediaController.Builder(
-                    context,
-                    SessionToken(context, ComponentName(context, RadioService::class.java)),
-                )
-                .buildAsync()
-        val listener =
-            object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    revision++
-                }
-            }
-        future.addListener(
-            {
-                if (!future.isCancelled)
-                    runCatching { future.get() }
-                        .onSuccess {
-                            controller = it
-                            it.addListener(listener)
-                        }
-                        .onFailure { failure = "Player connection failed" }
-            },
-            androidx.core.content.ContextCompat.getMainExecutor(context),
-        )
-        onDispose {
-            controller?.removeListener(listener)
-            MediaController.releaseFuture(future)
-            prefs.unregisterOnSharedPreferenceChangeListener(observer)
-        }
-    }
-    val player = controller
-    val custom = remember(revision) { JSONObject(prefs.getString("custom", "{}")!!) }
-    val channels =
-        directory + custom.keys().asSequence().map { Channel(custom.getString(it), it) }.toList()
-    val favourites = prefs.getStringSet("stars", emptySet()).orEmpty()
-    val history = JSONArray(prefs.getString("history", "[]"))
-    val recent =
-        (0 until history.length()).mapNotNull { i ->
-            channels.find { it.url == history.getString(i) }
-        }
-    val tabs = listOf("Browse", "Saved", "History", "Settings")
-    val icons =
-        listOf(
-            Icons.Default.Search,
-            Icons.Default.Favorite,
-            Icons.AutoMirrored.Filled.List,
-            Icons.Default.Settings,
-        )
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var area by rememberSaveable { mutableStateOf(prefs.getString("area", "All regions")!!) }
-    var tag by rememberSaveable { mutableStateOf("All") }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    val current = player?.currentMediaItem
-    val retry = prefs.getString("retry", null)
-    val status =
-        when {
-            player == null -> "Connecting to player"
-            retry != null -> retry
-            player.playerError != null -> player.playerError!!.errorCodeName
-            current == null -> "Idle"
-            !player.playWhenReady -> "Paused"
-            player.isPlaying -> "Playing"
-            player.playbackState == Player.STATE_ENDED -> "Ended"
-            player.playbackState == Player.STATE_BUFFERING -> "Buffering"
-            else -> "Waiting"
-        }
-    fun play(channel: Channel) {
-        if (channel.hosted) {
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(channel.url)))
-                player?.pause()
-                val visits = JSONArray(prefs.getString("history", "[]"))
-                val urls = (0 until visits.length()).map { visits.getString(it) }
-                prefs
-                    .edit()
-                    .putString(
-                        "history",
-                        JSONArray((listOf(channel.url) + urls).distinct().take(40)).toString(),
-                    )
-                    .apply()
-            } catch (_: ActivityNotFoundException) {
-                failure = "Install a browser to open Broadcastify"
-            }
-        } else if (player != null && validStream(channel.url)) {
-            player.setMediaItem(
-                MediaItem.Builder()
-                    .setUri(channel.url)
-                    .setMediaId(channel.url)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder().setTitle(channel.name).setArtist("RADARIX").build()
-                    )
-                    .build()
-            )
-            player.prepare()
-            player.play()
-        }
-    }
-    if (adding)
-        AddStream({ adding = false }) { channel ->
-            prefs
-                .edit()
-                .putString("custom", custom.put(channel.url, channel.name).toString())
-                .apply()
-            adding = false
-            tab = 1
-            play(channel)
-        }
-    Scaffold(
-        bottomBar = {
-            Column {
-                if (current != null) {
-                    Row(
-                        Modifier.fillMaxWidth().background(Color(0xFF103A39)).padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(current.mediaMetadata.title.toString(), maxLines = 1)
-                            Text(status, color = teal, fontSize = 12.sp)
-                        }
-                        val active =
-                            player.playWhenReady &&
-                                (retry != null ||
-                                    player.playbackState in
-                                        Player.STATE_BUFFERING..Player.STATE_READY)
-                        TextButton(
-                            onClick = {
-                                if (active) player.pause()
-                                else {
-                                    player.seekToDefaultPosition()
-                                    player.prepare()
-                                    player.play()
-                                }
-                            }
-                        ) {
-                            Text(if (active) "Pause" else "Play")
-                        }
-                        IconButton(
-                            onClick = {
-                                player.pause()
-                                player.stop()
-                                player.clearMediaItems()
-                            }
-                        ) {
-                            Icon(Icons.Default.Close, "Stop")
-                        }
-                    }
-                }
-                NavigationBar(containerColor = panel) {
-                    tabs.forEachIndexed { i, title ->
-                        NavigationBarItem(
-                            tab == i,
-                            { tab = i },
-                            { Icon(icons[i], null) },
-                            label = { Text(title) },
-                        )
-                    }
-                }
-            }
-        }
-    ) { padding ->
-        Column(Modifier.padding(padding).padding(horizontal = 16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "RADARIX",
-                        color = teal,
-                        letterSpacing = 4.sp,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(tabs[tab], style = MaterialTheme.typography.headlineMedium)
-                }
-                FilledTonalButton({ adding = true }, enabled = player != null) {
-                    Icon(Icons.Default.Add, null)
-                    Text("Stream")
-                }
-            }
-            if (failure.isNotEmpty()) Text(failure, color = MaterialTheme.colorScheme.error)
-            if (tab == 3) {
-                Settings(prefs, status, revision)
-                return@Column
-            }
-            val visible =
-                when (tab) {
-                    1 -> channels.filter { !it.hosted || it.url in favourites }
-                    2 -> recent
-                    else -> channels.filter { it.matches(query, area, tag) }
-                }
-            if (tab == 0) {
-                OutlinedTextField(
-                    query,
-                    { query = it },
-                    Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("Search channels or regions") },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty())
-                            IconButton({ query = "" }) { Icon(Icons.Default.Clear, "Clear") }
-                    },
-                )
-            }
-            key(tab, query) {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 10.dp),
-                ) {
-                    if (tab == 0)
-                        item {
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                TextButton({ menu = true }) {
-                                    Text("$area ▾    ·    ${visible.size} channels")
-                                }
-                                DropdownMenu(menu, { menu = false }) {
-                                    (listOf("All regions", "Australia", "USA") +
-                                            channels.map { it.region })
-                                        .distinct()
-                                        .forEach {
-                                            DropdownMenuItem(
-                                                { Text(it) },
-                                                {
-                                                    area = it
-                                                    prefs.edit().putString("area", it).apply()
-                                                    menu = false
-                                                },
-                                            )
-                                        }
-                                }
-                            }
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                (listOf("All") + channels.flatMap { it.categories })
-                                    .distinct()
-                                    .forEach { FilterChip(tag == it, { tag = it }, { Text(it) }) }
-                            }
-                        }
-                    if (tab == 2)
-                        item {
-                            Text(
-                                "Direct streams played and Broadcastify pages opened",
-                                color = muted,
-                            )
-                            TextButton({ prefs.edit().remove("history").apply() }) {
-                                Text("Clear history")
-                            }
-                        }
-                    if (visible.isEmpty())
-                        item {
-                            Text(
-                                listOf(
-                                    "No matches. Try another region or category.",
-                                    "Add a stream or tap a heart to save a channel.",
-                                    "No recent channels.",
-                                )[tab],
-                                color = muted,
-                            )
-                        }
-                    items(visible, key = { it.url }) { channel ->
-                        val starred = channel.url in favourites
-                        Card(
-                            onClick = { play(channel) },
-                            enabled = channel.hosted || player != null,
-                            colors = CardDefaults.cardColors(containerColor = panel),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        channel.categories.joinToString(" / ").uppercase(),
-                                        color = teal,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                    Text(
-                                        channel.name,
-                                        Modifier.padding(vertical = 5.dp),
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Text(channel.region, color = muted, fontSize = 13.sp)
-                                    Text(
-                                        if (channel.hosted) "Open Broadcastify ↗"
-                                        else "Play in RADARIX",
-                                        color = teal,
-                                        fontSize = 13.sp,
-                                    )
-                                }
-                                IconButton({
-                                    prefs
-                                        .edit()
-                                        .putStringSet(
-                                            "stars",
-                                            if (starred) favourites - channel.url
-                                            else favourites + channel.url,
-                                        )
-                                        .apply()
-                                }) {
-                                    Icon(
-                                        if (starred) Icons.Default.Favorite
-                                        else Icons.Default.FavoriteBorder,
-                                        if (starred) "Remove favourite" else "Favourite",
-                                        tint = if (starred) teal else muted,
-                                    )
-                                }
-                                if (!channel.hosted && tab == 1)
-                                    IconButton({
-                                        if (current?.mediaId == channel.url) {
-                                            player?.stop()
-                                            player?.clearMediaItems()
-                                        }
-                                        custom.remove(channel.url)
-                                        prefs
-                                            .edit()
-                                            .putString("custom", custom.toString())
-                                            .putStringSet("stars", favourites - channel.url)
-                                            .putString(
-                                                "history",
-                                                JSONArray(recent.map { it.url } - channel.url)
-                                                    .toString(),
-                                            )
-                                            .apply()
-                                    }) {
-                                        Icon(Icons.Default.Delete, "Delete stream")
-                                    }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+@Composable fun Shell(vm:RadioModel){
+ val page by vm.page.collectAsStateWithLifecycle()
+ val options by vm.repo.options.collectAsStateWithLifecycle()
+ val library by vm.repo.library.collectAsStateWithLifecycle()
+ val health by vm.engine.health.collectAsStateWithLifecycle()
+ val network by vm.network.collectAsStateWithLifecycle()
+ val notice by vm.notice.collectAsStateWithLifecycle()
+ val ready by vm.ready.collectAsStateWithLifecycle()
+ val snack=remember{SnackbarHostState()}
+ val wide=LocalConfiguration.current.screenWidthDp>=720
+ var add by remember{mutableStateOf(false)}
+ val palette=if(options.theme=="Light")lightColorScheme(primary=Color(0xff006858),secondaryContainer=Color(0xffb2f5e7),onSecondaryContainer=Color(0xff00443a))
+ else darkColorScheme(primary=Color(0xff50e5c4),onPrimary=Color(0xff00251f),background=if(options.theme=="AMOLED")Color.Black else Color(0xff081117),
+ surface=Color(0xff10212a),surfaceContainer=Color(0xff13262e),surfaceVariant=Color(0xff192f38),secondaryContainer=Color(0xff11483e),onSecondaryContainer=Color(0xff81ffe1))
+ MaterialTheme(colorScheme=palette){
+ LaunchedEffect(notice){notice?.let{snack.showSnackbar(it);vm.notice.value=null}}
+ BackHandler(page!=Page.Home){vm.page.value=Page.Home}
+ if(add)AddStream({add=false}){vm.save(it);add=false}
+ Scaffold(snackbarHost={SnackbarHost(snack)},bottomBar={
+ Column{
+ if(health.id!=null && page!=Page.Player){
+ Surface(onClick={vm.page.value=Page.Player},color=palette.secondaryContainer){
+ Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+ Column(Modifier.weight(1f)){Text(library?.find(health.id)?.name.orEmpty(),maxLines=1);Text(health.retry.ifEmpty{health.status},style=MaterialTheme.typography.labelMedium)}
+ TextButton(vm::toggle){Text(health.action())}
+ IconButton(vm::stop){Icon(Icons.Default.Close,"Stop")}
+ }
+ }
+ }
+ if(!wide)NavigationBar{tabs.forEach{(p,icon)->NavigationBarItem(page==p,{vm.page.value=p},{Icon(icon,null)},label={Text(p.title)})}}
+ else Spacer(Modifier.navigationBarsPadding())
+ }
+ }){padding->
+ Row(Modifier.fillMaxSize().padding(padding)){
+ if(wide)NavigationRail{tabs.forEach{(p,icon)->NavigationRailItem(page==p,{vm.page.value=p},{Icon(icon,null)},label={Text(p.title)})}}
+ Column(Modifier.weight(1f).padding(horizontal=16.dp)){
+ Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+ Column(Modifier.weight(1f)){
+ Text("RADARIX",color=accent,letterSpacing=4.sp,style=MaterialTheme.typography.titleLarge)
+ Text(page.title,style=MaterialTheme.typography.headlineMedium)
+ }
+ IconButton({vm.page.value=Page.History}){Icon(Icons.Default.DateRange,"History")}
+ IconButton({vm.page.value=Page.Settings}){Icon(Icons.Default.Settings,"Settings")}
+ FilledIconButton({add=true},enabled=ready){Icon(Icons.Default.Add,"Add HTTPS stream")}
+ }
+ if(network=="Offline"||network=="Internet unverified")Text("$network · saved directory available",color=palette.error)
+ val lib=library
+ when{
+ page==Page.Settings->Settings(vm,options,lib?:Library(),health,network)
+ lib==null->if(notice==null)CircularProgressIndicator() else Text("Unable to load library")
+ page==Page.Player->PlayerPanel(vm,lib,options,health,network)
+ page==Page.Map->Discovery(vm,lib)
+ else->Directory(vm,lib,options,health,page)
+ }
+ }
+ }
+ }
+ }
 }
 
-@Composable
-private fun AddStream(close: () -> Unit, save: (Channel) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Add HTTPS stream") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "Only add authorised direct audio. URLs are saved locally. Avoid credentials and private tokens."
-                )
-                OutlinedTextField(
-                    title,
-                    { title = it },
-                    label = { Text("Channel name") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    url,
-                    { url = it.trim() },
-                    label = { Text("https://…") },
-                    singleLine = true,
-                    isError = url.isNotEmpty() && !validStream(url),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                { save(Channel(title.trim(), url)) },
-                enabled = title.isNotBlank() && validStream(url),
-            ) {
-                Text("Save & play")
-            }
-        },
-        dismissButton = { TextButton(close) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun Settings(prefs: SharedPreferences, status: String, revision: Int) {
-    val context = LocalContext.current
-    var network by remember { mutableStateOf(context.network()) }
-    LaunchedEffect(context) {
-        while (true) {
-            network = context.network()
-            delay(3000)
-        }
-    }
-    val reconnect = remember(revision) { prefs.getBoolean("reconnect", true) }
-    Column(
-        Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Reconnect direct streams", Modifier.weight(1f))
-            Switch(reconnect, { prefs.edit().putBoolean("reconnect", it).apply() })
-        }
-        HorizontalDivider()
-        Text("DIAGNOSTICS", color = teal, letterSpacing = 2.sp)
-        Text(network)
-        Text("Player · $status")
-        Text("Last playback error · ${prefs.getString("error", "None")}")
-        HorizontalDivider()
-        Text(
-            "Broadcastify handles its own playback, sign-in and availability. Background controls here apply to direct streams only.",
-            color = muted,
-        )
-        Text(
-            "Respect local laws and provider terms. Never rely on public feeds for emergency alerts.",
-            color = muted,
-        )
-        Text("RADARIX   /   0.2.0", color = teal)
-    }
+@Composable private fun Directory(vm:RadioModel,lib:Library,o:Options,h:Health,page:Page){
+ val filter by vm.filters.collectAsStateWithLifecycle()
+ var manage by remember{mutableStateOf<Channel?>(null)}
+ manage?.let{Manage(vm,it,lib,o){manage=null}}
+ val groups=lib.groups.map{it.label}.distinct().sorted()
+ val group=filter.group.takeIf{ it in groups || it=="Favourites" || it=="Streams" }?:"All saved"
+ val visible=when(page){
+ Page.Home->lib.recent.take(6).ifEmpty{lib.channels.take(6)}
+ Page.History->lib.recent
+ Page.Saved->lib.channels.filter{c->
+ val star=lib.entries[c.id]?.favourite==true
+ val labels=lib.groups.filter{it.id==c.id}.map{it.label}
+ when(group){"All saved"->star || !c.hosted || labels.isNotEmpty();"Favourites"->star;"Streams"->!c.hosted;else->group in labels}
+ }
+ else->lib.channels.filter{it.matches(filter.query,o.area,filter.tag)&&(filter.city.isEmpty()||filter.city==it.city)}
+ }
+ if(page==Page.Browse)OutlinedTextField(filter.query,{q->vm.filters.value=filter.copy(query=q)},Modifier.fillMaxWidth(),singleLine=true,
+ label={Text("Search channels and places")},leadingIcon={Icon(Icons.Default.Search,null)},trailingIcon={if(filter.query.isNotBlank())IconButton({vm.filters.value=filter.copy(query="")}){Icon(Icons.Default.Clear,"Clear search")}})
+ key(page,filter.query){
+ LazyVerticalGrid(GridCells.Adaptive(310.dp),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+ item(span={GridItemSpan(maxLineSpan)}){
+ Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+ if(lib.unreadable>0)Text("${lib.unreadable} encrypted streams unavailable. Restore the key or re-add the streams.",color=MaterialTheme.colorScheme.error)
+ when(page){
+ Page.Home->{
+ val current=lib.find(h.id?:o.startup)
+ Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xff12483e),Color(0xff102630))),RoundedCornerShape(24.dp)).padding(22.dp)){
+ Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+ Text(if(current==null)"PUBLIC RADIO" else h.status.uppercase(),color=Color(0xff7dfad2),letterSpacing=2.sp)
+ Text(current?.name?:"Find a channel",style=MaterialTheme.typography.headlineMedium,color=Color.White)
+ Text(if(current==null)"${directory.size} public listings  ·  ${lib.direct.size} direct streams" else "Direct HTTPS audio",color=Color(0xffd2e9e4))
+ Button({if(current==null)vm.page.value=Page.Browse else vm.page.value=Page.Player},colors=ButtonDefaults.buttonColors(Color(0xff6ceccb),Color(0xff00251f))){Text(if(current==null)"Browse directory" else "Open player")}
+ }
+ }
+ if(o.saved.isNotEmpty())Choices(o.saved.sorted(),""){vm.browse(it)}
+ Label(if(lib.recent.isEmpty())"Explore" else "Recently opened")
+ }
+ Page.Browse->{
+ Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
+ Select(o.area,regions){r->vm.preferences{it.copy(area=r)};vm.filters.value=filter.copy(city="")}
+ val saved=o.area in o.saved
+ TextButton({vm.preferences{it.copy(saved=if(saved)it.saved-o.area else it.saved+o.area)}}){Text(if(saved)"Forget region" else "Save region")}
+ val cities=directory.filter{it.region.startsWith(o.area)||o.area=="All regions"}.mapNotNull{it.city}
+ if(cities.isNotEmpty())Select(filter.city.ifEmpty{"All cities"},listOf("All cities")+cities){vm.filters.value=filter.copy(city=if(it=="All cities")"" else it)}
+ }
+ Choices(listOf("All")+lib.channels.flatMap{it.categories}.distinct(),filter.tag){vm.filters.value=filter.copy(tag=it)}
+ Text("${visible.size} channels · Broadcastify manages availability and playback on its site.",color=muted)
+ }
+ Page.Saved->Choices(listOf("All saved","Favourites","Streams")+groups,group){vm.filters.value=filter.copy(group=it)}
+ Page.History->{Text("Direct streams played and provider pages opened",color=muted);TextButton({vm.task{vm.repo.dao.clearHistory()}}){Text("Clear history")}}
+ else->Unit
+ }
+ if(visible.isEmpty())Text(when(page){Page.History->"No listening history yet.";Page.Saved->"Tap a heart or add a stream to save a channel.";else->"No listings match. Try another region or category."})
+ }
+ }
+ items(visible,key={it.id}){c->
+ val favourite=lib.entries[c.id]?.favourite==true
+ Card({vm.play(c)},Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainer)){
+ Column(Modifier.padding(start=16.dp,end=12.dp,top=16.dp,bottom=4.dp)){
+ Label(c.categories.joinToString(" / "))
+ Text(c.name,Modifier.padding(vertical=6.dp),style=MaterialTheme.typography.titleMedium)
+ Text(c.region,color=muted,style=MaterialTheme.typography.bodySmall)
+ Row(verticalAlignment=Alignment.CenterVertically){
+ Text(if(c.hosted)"Broadcastify ↗" else if(h.id==c.id)h.status else "Play · unchecked",Modifier.weight(1f),color=accent,style=MaterialTheme.typography.labelLarge)
+ IconButton({vm.task{vm.repo.change(c.id){it.copy(favourite=!it.favourite)}}}){
+ Icon(if(favourite)Icons.Default.Favorite else Icons.Default.FavoriteBorder,if(favourite)"Unfavourite ${c.name}" else "Favourite ${c.name}",tint=if(favourite)accent else muted)}
+ IconButton({manage=c}){Icon(Icons.Default.MoreVert,"Manage ${c.name}")}
+ }
+ }
+ }
+ }
+ }
+ }
 }
