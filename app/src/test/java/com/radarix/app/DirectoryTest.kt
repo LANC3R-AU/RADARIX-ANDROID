@@ -17,7 +17,18 @@ class DirectoryTest {
         assertEquals(directory.size, directory.distinctBy { it.url }.size)
         assertTrue(directory.all { it.hosted && !validStream(it.url) })
         assertEquals(
-            setOf("Police", "Fire", "Rescue", "Ambulance", "Aviation", "Marine", "Amateur"),
+            setOf(
+                "Police",
+                "Fire",
+                "Rescue",
+                "Ambulance",
+                "Aviation",
+                "Marine",
+                "Amateur",
+                "Weather",
+                "Rail",
+                "Emergency services",
+            ),
             directory.flatMap { it.categories }.toSet(),
         )
     }

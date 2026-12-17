@@ -7,9 +7,12 @@ data class Channel(
     val url: String,
     val region: String = "Custom",
     val categories: List<String> = listOf("Direct"),
+    val provider: String = "Broadcastify",
+    val externalId: String? = null,
+    val coverage: Coverage? = null,
 ) {
     val id by lazy {
-        if (hosted) url.substringAfterLast("/")
+        if (hosted) externalId ?: url.substringAfterLast("/")
         else
             java.security.MessageDigest.getInstance("SHA-256")
                 .digest(url.toByteArray())
@@ -19,7 +22,7 @@ data class Channel(
         get() = places[id]?.name
 
     val hosted
-        get() = region != "Custom"
+        get() = externalId != null || region != "Custom"
 
     fun matches(query: String, area: String, category: String) =
         (area == "All regions" || region.startsWith(area)) &&
@@ -58,6 +61,9 @@ object Broadcastify : FeedProvider {
                 "Fire",
                 "Rescue",
             ),
+            feed(45849, "Newcastle Emergency Services", "Australia · NSW", "Emergency services"),
+            feed(44263, "Hunter, Mid Coast Fire, SES and Rail", "Australia · NSW", "Fire", "Rail"),
+            feed(28956, "NOAA Weather Radio Quad Cities WXJ73", "USA · Illinois", "Weather"),
             feed(41370, "NSW RFS · Western Sydney", "Australia · NSW", "Fire"),
             feed(47557, "Illawarra Fire & Ambulance", "Australia · NSW", "Fire", "Ambulance"),
             feed(6543, "Far South Coast Marine and Beach", "Australia · NSW", "Marine"),

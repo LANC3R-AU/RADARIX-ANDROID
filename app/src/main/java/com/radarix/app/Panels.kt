@@ -147,6 +147,16 @@ fun PlayerPanel(vm: RadioModel, lib: Library, o: Options, h: Health, network: St
             Button(vm::toggle, enabled = c != null) { Text(h.action()) }
             TextButton(vm::stop, enabled = h.id != null) { Text("Stop") }
         }
+        val volume by vm.engine.volume.collectAsStateWithLifecycle()
+        val title by vm.engine.title.collectAsStateWithLifecycle()
+        val level by vm.engine.level.collectAsStateWithLifecycle()
+        if (h.playing && title.isNotBlank() && title != c?.name) Text(title)
+        if (h.playing && level != null) {
+            Label("Decoded audio · peak")
+            LinearProgressIndicator(progress = { level ?: 0f }, modifier = Modifier.fillMaxWidth())
+        }
+        Text("Player volume · ${(volume*100).toInt()}%")
+        Slider(volume, { vm.engine.volume.value = it })
         if (h.id != null) {
             Label(
                 if (end > 0) "Sleep in ${remaining/60000}m ${(remaining/1000)%60}s"
@@ -212,6 +222,13 @@ fun Settings(vm: RadioModel, o: Options, lib: Library, h: Health, network: Strin
         Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        listOf(Page.Networks, Page.Updates, Page.About).forEach { p ->
+            OutlinedButton({ vm.page.value = p }) { Text(p.title) }
+        }
+        Label("Startup screen")
+        Select(o.startPage, listOf("Home", "Browse", "Map", "Saved")) { v ->
+            vm.preferences { it.copy(startPage = v) }
+        }
         Label("Appearance")
         Choices(themes, o.theme) { theme -> vm.preferences { it.copy(theme = theme) } }
         HorizontalDivider()
@@ -219,6 +236,14 @@ fun Settings(vm: RadioModel, o: Options, lib: Library, h: Health, network: Strin
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Automatic reconnection", Modifier.weight(1f))
             Switch(o.reconnect, { on -> vm.preferences { it.copy(reconnect = on) } })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Wi-Fi only · direct streams", Modifier.weight(1f))
+            Switch(o.wifi, { v -> vm.preferences { it.copy(wifi = v) } })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Prefer low bitrate when available", Modifier.weight(1f))
+            Switch(o.economy, { v -> vm.preferences { it.copy(economy = v) } })
         }
         Text("Target forward buffer")
         Choices(buffers.map { "$it s" }, "${o.buffer} s") { v ->

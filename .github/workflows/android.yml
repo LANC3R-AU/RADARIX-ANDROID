@@ -13,43 +13,28 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
       - run: gradle test lintDebug assembleDebug assembleRelease bundleRelease runtimeInventory
       - name: Check Maven dependencies against OSV
         run: python3 scripts/check-dependencies.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RADARIX-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: RADARIX-unsigned-verification
-          path: |
-            app/build/outputs/apk/release/app-release-unsigned.apk
-            app/build/outputs/bundle/release/app-release.aab
-          if-no-files-found: error
-          retention-days: 3
       - name: Check release version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           cd app/build/outputs/apk/release
           test "v$(jq -r '.elements[0].versionName' output-metadata.json)" = "$GITHUB_REF_NAME"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: unsigned
           path: |
             app/build/outputs/apk/release/app-release-unsigned.apk
-            app/build/outputs/bundle/release/app-release.aab
             app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
           retention-days: 1
@@ -62,12 +47,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
       - name: Enable emulator acceleration
@@ -82,48 +67,75 @@ jobs:
           target: google_apis
           disable-animations: true
           script: gradle connectedDebugAndroidTest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: device-reports-${{ matrix.api }}
           path: app/build/reports/androidTests/
 
+  platform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Check tracked tree for secrets
+        run: docker run --rm -v "$PWD:/src:ro" zricethezav/gitleaks:v8.24.3 dir /src --redact --no-banner
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt -r gateway/requirements.txt pytest pip-audit
+          pip-audit
+          bash tests/integration.sh
+      - working-directory: admin
+        run: npm ci --ignore-scripts && npm audit --audit-level=high && npm run build
+      - name: Verify both deployment configurations and start local services
+        working-directory: infra
+        run: |
+          python setup.py
+          docker compose --profile vault config -q
+          docker compose -f compose.yaml -f dev.yaml config -q
+          docker compose -f compose.yaml -f dev.yaml up --build -d --wait --wait-timeout 180 database redis api livekit identity edge
+          curl -fsS --cacert secrets/tls.crt https://radio.localhost/api/config
+          curl -fsS --cacert secrets/tls.crt --retry 30 --retry-all-errors --retry-delay 4 https://identity.localhost/realms/radarix/.well-known/openid-configuration -o /dev/null
+          BACKUP_DIR="$RUNNER_TEMP/backups" ./backup.sh
+      - if: always()
+        working-directory: infra
+        run: docker compose -f compose.yaml -f dev.yaml down -v
   release:
-    needs: [build, device]
+    needs: [build, device, platform]
+    environment: github-release
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
         with:
           name: unsigned
-      - name: Sign and verify APK and bundle
+      - name: Sign and verify universal APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          trap 'rm -f "$RUNNER_TEMP/radarix.jks"' EXIT
-          printf %s "${KEYSTORE:?Missing Android signing secrets}" | base64 --decode > "$RUNNER_TEMP/radarix.jks"
-          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
-          apk="RADARIX-$GITHUB_REF_NAME.apk"
-          "$signer" sign --ks "$RUNNER_TEMP/radarix.jks" --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" apk/release/app-release-unsigned.apk
-          "$signer" verify --verbose "$apk"
-          aab="RADARIX-$GITHUB_REF_NAME.aab"
-          jarsigner -keystore "$RUNNER_TEMP/radarix.jks" -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD \
-            -signedjar "$aab" bundle/release/app-release.aab "$KEY_ALIAS"
-          jarsigner -verify "$aab" | grep 'jar verified'
-          sha256sum "$apk" "$aab" > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+          APPROVED_TAG: ${{ vars.RADARIX_APPROVED_TAG }}
+        run: bash scripts/verify_release.sh
+      - uses: actions/upload-artifact@v6
         with:
           name: private-mapping-${{ github.run_id }}
           path: mapping/release/mapping.txt
@@ -135,4 +147,4 @@ jobs:
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "${flags[@]}" "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            "RADARIX-$GITHUB_REF_NAME.apk" "RADARIX-$GITHUB_REF_NAME.aab" SHA256SUMS
+            "RADARIX-$GITHUB_REF_NAME.apk" SHA256SUMS

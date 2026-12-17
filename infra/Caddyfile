@@ -1,0 +1,38 @@
+(common) {
+    import /etc/caddy/tls.conf
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        -Server
+    }
+}
+radio.{$DOMAIN} {
+    import common
+    header Content-Security-Policy "default-src 'self'; connect-src 'self' https://identity.{$DOMAIN} wss://voice.{$DOMAIN} https://voice.{$DOMAIN}; worker-src 'self' blob:; frame-src https://identity.{$DOMAIN}; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    request_body {
+        max_size 32KB
+    }
+    handle /api/* {
+        reverse_proxy api:8000 {
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle {
+        root * /srv
+        file_server
+    }
+}
+identity.{$DOMAIN} {
+    import common
+    @oidc path /realms/* /resources/* /.well-known/*
+    reverse_proxy @oidc identity:8080
+}
+https://identity.{$DOMAIN}:9443 {
+    import common
+    reverse_proxy identity:8080
+}
+voice.{$DOMAIN} {
+    import common
+    reverse_proxy livekit:7880
+}

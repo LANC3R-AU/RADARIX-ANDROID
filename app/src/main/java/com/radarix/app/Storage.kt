@@ -124,6 +124,15 @@ class Vault {
 val Context.preferences by preferencesDataStore("options")
 
 object Keys {
+    val origin = stringPreferencesKey("origin")
+    val city = stringPreferencesKey("city")
+    val startPage = stringPreferencesKey("startPage")
+    val alerts = booleanPreferencesKey("alerts")
+    val preview = booleanPreferencesKey("preview")
+    val automatic = booleanPreferencesKey("automatic")
+    val economy = booleanPreferencesKey("economy")
+    val wifi = booleanPreferencesKey("wifi")
+    val radius = intPreferencesKey("radius")
     val area = stringPreferencesKey("area")
     val theme = stringPreferencesKey("theme")
     val reconnect = booleanPreferencesKey("reconnect")
@@ -137,6 +146,15 @@ val themes = listOf("Dark", "AMOLED", "Light")
 val buffers = listOf(5, 15, 30)
 
 data class Options(
+    val origin: String = "",
+    val city: String = "",
+    val startPage: String = "Home",
+    val alerts: Boolean = true,
+    val preview: Boolean = false,
+    val automatic: Boolean = false,
+    val economy: Boolean = false,
+    val wifi: Boolean = false,
+    val radius: Int = 50,
     val theme: String = "Dark",
     val area: String = "All regions",
     val reconnect: Boolean = true,
@@ -147,6 +165,14 @@ data class Options(
     fun export() =
         JSONObject()
             .put("format", 1)
+            .put("city", city)
+            .put("startPage", startPage)
+            .put("alerts", alerts)
+            .put("preview", preview)
+            .put("automatic", automatic)
+            .put("economy", economy)
+            .put("wifi", wifi)
+            .put("radius", radius)
             .put("theme", theme)
             .put("area", area)
             .put("reconnect", reconnect)
@@ -158,6 +184,15 @@ data class Options(
     companion object {
         fun from(p: Preferences) =
             Options(
+                p[Keys.origin] ?: "",
+                p[Keys.city] ?: "",
+                p[Keys.startPage] ?: "Home",
+                p[Keys.alerts] ?: true,
+                p[Keys.preview] ?: false,
+                p[Keys.automatic] ?: false,
+                p[Keys.economy] ?: false,
+                p[Keys.wifi] ?: false,
+                p[Keys.radius] ?: 50,
                 p[Keys.theme] ?: "Dark",
                 p[Keys.area] ?: "All regions",
                 p[Keys.reconnect] ?: true,
@@ -171,6 +206,15 @@ data class Options(
             require(json.getInt("format") == 1)
             val saved = json.getJSONArray("saved")
             return Options(
+                    "",
+                    json.optString("city", ""),
+                    json.optString("startPage", "Home"),
+                    json.optBoolean("alerts", true),
+                    json.optBoolean("preview", false),
+                    json.optBoolean("automatic", false),
+                    json.optBoolean("economy", false),
+                    json.optBoolean("wifi", false),
+                    json.optInt("radius", 50),
                     json.getString("theme"),
                     json.getString("area"),
                     json.getBoolean("reconnect"),
@@ -180,7 +224,10 @@ data class Options(
                 )
                 .also {
                     require(
-                        it.theme in themes &&
+                        it.radius in 5..250 &&
+                            it.startPage in listOf("Home", "Browse", "Map", "Saved") &&
+                            (it.city.isEmpty() || places.values.any { p -> p.name == it.city }) &&
+                            it.theme in themes &&
                             it.area in regions &&
                             it.buffer in buffers &&
                             regions.containsAll(it.saved)
@@ -227,17 +274,18 @@ class Repository(
                 emit(Options())
             }
             .stateIn(scope, SharingStarted.Eagerly, Options())
+    val remote = ExternalDirectory(context, options, scope)
     val library =
         flow {
                 migrate()
                 val listed = provider.cached()
                 emitAll(
-                    combine(dao.entries(), dao.groups()) { rows, groups ->
+                    combine(dao.entries(), dao.groups(), remote.channels) { rows, groups, extra ->
                         val encrypted = rows.filter { it.payload != null }
                         val custom =
                             encrypted.mapNotNull { runCatching { vault.open(it) }.getOrNull() }
                         Library(
-                            listed + custom,
+                            listed + extra + custom,
                             rows.associateBy { it.id },
                             groups,
                             encrypted.size - custom.size,
@@ -252,6 +300,15 @@ class Repository(
     suspend fun update(transform: (Options) -> Options) {
         store.edit { p ->
             val o = transform(Options.from(p))
+            p[Keys.radius] = o.radius
+            p[Keys.wifi] = o.wifi
+            p[Keys.economy] = o.economy
+            p[Keys.automatic] = o.automatic
+            p[Keys.preview] = o.preview
+            p[Keys.alerts] = o.alerts
+            p[Keys.startPage] = o.startPage
+            p[Keys.city] = o.city
+            p[Keys.origin] = o.origin
             p[Keys.area] = o.area
             p[Keys.theme] = o.theme
             p[Keys.saved] = o.saved
@@ -273,7 +330,8 @@ class Repository(
         db.withTransaction {
             val row =
                 dao.entry(id)
-                    ?: if (directory.any { it.id == id }) Entry(id) else return@withTransaction
+                    ?: if (library.value?.find(id)?.hosted == true) Entry(id)
+                    else return@withTransaction
             dao.save(row.copy(recent = System.currentTimeMillis()))
             dao.trim()
         }
@@ -292,6 +350,7 @@ class Repository(
                 dao.clear()
                 dao.clearGroups()
             }
+            remote.clear()
             vault.destroy()
             context.getSharedPreferences("radio", 0).edit().clear().commit()
             store.edit {
