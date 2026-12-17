@@ -1,0 +1,14 @@
+**
+!backend/
+!backend/**
+!migrations/
+!migrations/**
+!gateway/
+!gateway/**
+!admin/
+!admin/**
+admin/node_modules
+admin/dist
+**/__pycache__
+**/.env*
+**/secrets

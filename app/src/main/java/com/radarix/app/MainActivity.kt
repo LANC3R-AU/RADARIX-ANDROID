@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,10 +40,31 @@ class MainActivity : ComponentActivity() {
                         }
                 )
             LaunchedEffect(vm) {
-                if (savedInstanceState == null && intent.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
-                    // An exported Activity can receive untrusted intents. Show matches for selection.
+                val prefs = app.preferences.data.first()
+                val settings = Options.from(prefs)
+                if (
+                    savedInstanceState == null &&
+                        intent.action == android.content.Intent.ACTION_MAIN &&
+                        vm.page.value == Page.Home
+                )
+                    vm.page.value = Page.valueOf(settings.startPage)
+                if (settings.automatic) vm.updater.check(settings, true)
+                if (
+                    savedInstanceState == null &&
+                        intent.action ==
+                            android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+                ) {
+                    // An exported Activity can receive untrusted intents. Show matches for
+                    // selection.
                     vm.browse("Custom")
-                    vm.filters.value = Filters(query = intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty().take(120))
+                    vm.filters.value =
+                        Filters(
+                            query =
+                                intent
+                                    .getStringExtra(android.app.SearchManager.QUERY)
+                                    .orEmpty()
+                                    .take(120)
+                        )
                 } else if (savedInstanceState == null)
                     when (intent.data?.host) {
                         "browse" ->
@@ -51,6 +73,7 @@ class MainActivity : ComponentActivity() {
                                     ?: "All regions"
                             )
                         "player" -> vm.page.value = Page.Player
+                        "updates" -> vm.page.value = Page.Updates
                         "saved" -> vm.page.value = Page.Saved
                     }
             }
@@ -245,6 +268,9 @@ fun Shell(vm: RadioModel) {
                         Text("$network · saved directory available", color = palette.error)
                     val lib = library
                     when {
+                        page == Page.Networks -> Platform(vm, options)
+                        page == Page.Updates -> UpdateCentre(vm, options)
+                        page == Page.About -> Legal()
                         page == Page.Settings ->
                             Settings(vm, options, lib ?: Library(), health, network)
                         lib == null ->
@@ -367,6 +393,14 @@ private fun Directory(vm: RadioModel, lib: Library, o: Options, h: Health, page:
                                     }
                                 }
                             }
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(Page.Networks, Page.Updates, Page.Player).forEach { p ->
+                                    OutlinedButton({ vm.page.value = p }) { Text(p.title) }
+                                }
+                            }
                             if (o.saved.isNotEmpty())
                                 Choices(o.saved.sorted(), "") { vm.browse(it) }
                             Label(if (lib.recent.isEmpty()) "Explore" else "Recently opened")
@@ -376,7 +410,14 @@ private fun Directory(vm: RadioModel, lib: Library, o: Options, h: Health, page:
                                 Modifier.horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Select(o.area, regions) { r ->
+                                Select(
+                                    o.area,
+                                    (regions +
+                                            lib.channels.flatMap {
+                                                listOf(it.region.substringBefore(" · "), it.region)
+                                            })
+                                        .distinct(),
+                                ) { r ->
                                     vm.preferences { it.copy(area = r) }
                                     vm.filters.value = filter.copy(city = "")
                                 }
@@ -413,7 +454,7 @@ private fun Directory(vm: RadioModel, lib: Library, o: Options, h: Health, page:
                                 vm.filters.value = filter.copy(tag = it)
                             }
                             Text(
-                                "${visible.size} channels · Broadcastify manages availability and playback on its site.",
+                                "${visible.size} channels · Providers manage external availability and playback.",
                                 color = muted,
                             )
                         }
@@ -461,7 +502,7 @@ private fun Directory(vm: RadioModel, lib: Library, o: Options, h: Health, page:
                         Text(c.region, color = muted, style = MaterialTheme.typography.bodySmall)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (c.hosted) "Broadcastify ↗"
+                                if (c.hosted) "${c.provider} ↗"
                                 else if (h.id == c.id) h.status else "Play · unchecked",
                                 Modifier.weight(1f),
                                 color = accent,

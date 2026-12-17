@@ -31,6 +31,9 @@ data class Health(
 )
 
 class Engine {
+    val level = MutableStateFlow<Float?>(null)
+    val title = MutableStateFlow("")
+    val volume = MutableStateFlow(1f)
     val health = MutableStateFlow(Health())
     val deadline = MutableStateFlow(0L)
 
@@ -109,20 +112,32 @@ private class Catalogue(private val repo: Repository, private val scope: Corouti
         streams().filter { it.name.contains(query.trim(), ignoreCase = true) }
 
     override fun onSearch(
-        session: MediaLibrarySession, browser: ControllerInfo, query: String, params: LibraryParams?
-    ): ListenableFuture<LibraryResult<Void>> = scope.future {
-        session.notifySearchResultChanged(browser, query, search(query).size, params)
-        LibraryResult.ofVoid(params)
-    }
+        session: MediaLibrarySession,
+        browser: ControllerInfo,
+        query: String,
+        params: LibraryParams?,
+    ): ListenableFuture<LibraryResult<Void>> =
+        scope.future {
+            session.notifySearchResultChanged(browser, query, search(query).size, params)
+            LibraryResult.ofVoid(params)
+        }
 
     override fun onGetSearchResult(
-        session: MediaLibrarySession, browser: ControllerInfo, query: String,
-        page: Int, pageSize: Int, params: LibraryParams?
-    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
-        val results = search(query)
-        val offset = (page.toLong() * pageSize).coerceIn(0, results.size.toLong()).toInt()
-        LibraryResult.ofItemList(results.drop(offset).take(pageSize.coerceAtLeast(0)).map { it.media() }, params)
-    }
+        session: MediaLibrarySession,
+        browser: ControllerInfo,
+        query: String,
+        page: Int,
+        pageSize: Int,
+        params: LibraryParams?,
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+        scope.future {
+            val results = search(query)
+            val offset = (page.toLong() * pageSize).coerceIn(0, results.size.toLong()).toInt()
+            LibraryResult.ofItemList(
+                results.drop(offset).take(pageSize.coerceAtLeast(0)).map { it.media() },
+                params,
+            )
+        }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onGetItem(
@@ -147,8 +162,12 @@ private class Catalogue(private val repo: Repository, private val scope: Corouti
             val allowed = streams().associateBy { it.id }
             mediaItems.take(100).mapNotNull { request ->
                 val query = request.requestMetadata.searchQuery
-                val match = if (query == null) allowed[request.mediaId] else
-                    allowed.values.firstOrNull { it.name.contains(query.trim(), ignoreCase = true) }
+                val match =
+                    if (query == null) allowed[request.mediaId]
+                    else
+                        allowed.values.firstOrNull {
+                            it.name.contains(query.trim(), ignoreCase = true)
+                        }
                 match?.media(true)
             }
         }
@@ -172,6 +191,7 @@ class RadioService : MediaLibraryService(), Player.Listener {
     override fun onCreate() {
         super.onCreate()
         val options = repo.options
+        val network = getSystemService(android.net.ConnectivityManager::class.java)
         val control =
             object : DefaultLoadControl() {
                 override fun shouldContinueLoading(parameters: LoadControl.Parameters) =
@@ -184,6 +204,13 @@ class RadioService : MediaLibraryService(), Player.Listener {
                 DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(false)
             ) { spec ->
                 if (
+                    options.value.wifi &&
+                        network
+                            .getNetworkCapabilities(network.activeNetwork)
+                            ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) != true
+                )
+                    throw java.io.IOException("Wi-Fi required")
+                if (
                     spec.uri.scheme != "https" ||
                         spec.uri.host.isNullOrBlank() ||
                         spec.uri.userInfo != null
@@ -192,7 +219,7 @@ class RadioService : MediaLibraryService(), Player.Listener {
                 spec
             }
         player =
-            ExoPlayer.Builder(this)
+            ExoPlayer.Builder(this, Signal(this, engine.level))
                 .setMediaSourceFactory(DefaultMediaSourceFactory(https))
                 .setLoadControl(control)
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -200,6 +227,31 @@ class RadioService : MediaLibraryService(), Player.Listener {
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
         player.addListener(this)
+        scope.launch { engine.volume.collect { player.volume = it } }
+        scope.launch {
+            options
+                .map { it.economy }
+                .distinctUntilChanged()
+                .collect {
+                    player.trackSelectionParameters =
+                        player.trackSelectionParameters
+                            .buildUpon()
+                            .setMaxAudioBitrate(if (it) 64000 else Int.MAX_VALUE)
+                            .setForceLowestBitrate(it)
+                            .build()
+                }
+        }
+        scope.launch {
+            combine(options, connections()) { o, n -> o.wifi && n != "Wi-Fi" }
+                .collect { blocked ->
+                    if (blocked && player.currentMediaItem != null) {
+                        player.pause()
+                        player.stop()
+                        cancelRetry()
+                        engine.health.update { it.copy(error = "Wi-Fi required") }
+                    }
+                }
+        }
         session = MediaLibrarySession.Builder(this, player, Catalogue(repo, scope)).build()
         scope.launch {
             engine.deadline.collectLatest { end ->
@@ -249,7 +301,8 @@ class RadioService : MediaLibraryService(), Player.Listener {
         when (state) {
             Player.STATE_ENDED -> scheduleRetry()
             Player.STATE_BUFFERING -> cancelRetry()
-            Player.STATE_IDLE, Player.STATE_READY -> Unit
+            Player.STATE_IDLE,
+            Player.STATE_READY -> Unit
         }
     }
 
@@ -303,6 +356,7 @@ class RadioService : MediaLibraryService(), Player.Listener {
                 player.playbackState == Player.STATE_BUFFERING -> "Buffering"
                 else -> "Waiting"
             }
+        engine.title.value = player.mediaMetadata.title?.toString().orEmpty()
         val format = this.player.audioFormat
         engine.health.update {
             it.copy(

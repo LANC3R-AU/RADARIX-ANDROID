@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RADARIX · Networks</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header><strong>RADARIX</strong><span>Network console</span></header>
+    <main>
+      <div id="notice" role="status">Connecting to identity provider…</div>
+      <nav id="nav"></nav>
+      <section id="voice" hidden>
+        <h2 id="room"></h2>
+        <div id="participants"></div>
+        <button id="ptt">Hold to talk</button
+        ><button id="leave">Disconnect</button>
+        <div id="audio"></div>
+      </section>
+      <div id="view"></div>
+      <dialog id="secret">
+        <h2>Share privately</h2>
+        <p>
+          This value is shown once. Send it through a separate trusted channel.
+        </p>
+        <textarea id="value" readonly></textarea
+        ><button id="done">Close</button>
+      </dialog>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>

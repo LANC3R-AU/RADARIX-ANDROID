@@ -1,0 +1,148 @@
+name: radarix
+x-service: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+services:
+  database:
+    <<: *common
+    image: postgres:17-alpine
+    networks: [data]
+    environment: {POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin}
+    secrets: [pg_admin,app_password,identity_password]
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1 && psql -U postgres -d radarix -c \"SELECT 1\""]
+      interval: 5s
+      retries: 20
+  redis:
+    <<: *common
+    image: redis:7-alpine
+    command: ["redis-server","/run/secrets/redis_conf"]
+    networks: [data]
+    secrets: [redis_conf,cache_password]
+    healthcheck:
+      test: ["CMD-SHELL",'REDISCLI_AUTH=$$(cat /run/secrets/cache_password) redis-cli ping | grep PONG']
+      interval: 10s
+  identity:
+    <<: *common
+    image: quay.io/keycloak/keycloak:26.4
+    networks: [data,proxy]
+    mem_limit: 1g
+    depends_on:
+      database: {condition: service_healthy}
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://database/identity_service
+      KC_DB_USERNAME: identity_service
+      KC_BOOTSTRAP_ADMIN_USERNAME: bootstrap
+      KC_HOSTNAME: https://identity.${DOMAIN:?run setup.py}
+      KC_HOSTNAME_ADMIN: https://identity.${DOMAIN}:9443
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+    secrets: [admin_password,identity_password]
+    volumes: ["./secrets/radarix-realm.json:/opt/keycloak/data/import/radarix-realm.json:ro"]
+    entrypoint: ["/bin/bash","-ec"]
+    command:
+      - |
+        export KC_DB_PASSWORD=$$(cat /run/secrets/identity_password)
+        export KC_BOOTSTRAP_ADMIN_PASSWORD=$$(cat /run/secrets/admin_password)
+        exec /opt/keycloak/bin/kc.sh start --import-realm
+  api:
+    <<: *common
+    build: {context: .., dockerfile: backend/Dockerfile}
+    networks: [data,proxy,monitor,egress]
+    read_only: true
+    mem_limit: 512m
+    tmpfs: [/tmp]
+    depends_on:
+      database: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      ISSUER: ${ISSUER:?run setup.py}
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL_FILE: /run/secrets/redis_url
+      LIVEKIT_KEY_FILE: /run/secrets/livekit_key
+      LIVEKIT_SECRET_FILE: /run/secrets/livekit_secret
+      LIVEKIT_URL: wss://voice.${DOMAIN}
+      LIVEKIT_INTERNAL: http://livekit:7880
+    secrets: [database_url,redis_url,livekit_key,livekit_secret]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)"]
+      interval: 20s
+  livekit:
+    <<: *common
+    image: livekit/livekit-server:v1.14.1
+    command: ["--config","/run/secrets/livekit_yaml"]
+    networks: [proxy,egress]
+    secrets: [livekit_yaml]
+    ports: ["7881:7881/tcp","7882:7882/udp"]
+  edge:
+    <<: *common
+    build: {context: .., dockerfile: admin/Dockerfile}
+    networks:
+      proxy:
+        aliases: ["identity.${DOMAIN}"]
+      egress: {}
+    environment: {DOMAIN: "${DOMAIN}"}
+    ports: ["80:80","443:443","127.0.0.1:9443:9443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./public.conf:/etc/caddy/tls.conf:ro
+      - certificates:/data
+      - caddy_config:/config
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.5.0
+    networks: [monitor]
+    mem_limit: 512m
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.retention.time=14d","--storage.tsdb.retention.size=1GB","--storage.tsdb.path=/prometheus"]
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro","metrics:/prometheus"]
+  grafana:
+    <<: *common
+    image: grafana/grafana:12.3.6
+    networks: [monitor,console]
+    ports: ["127.0.0.1:3300:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    secrets: [grafana_password]
+    volumes: ["./grafana.yaml:/etc/grafana/provisioning/datasources/radarix.yaml:ro","grafana:/var/lib/grafana"]
+  openbao:
+    <<: *common
+    profiles: [vault]
+    image: quay.io/openbao/openbao:2.4.4
+    command: ["server","-config=/etc/bao.hcl"]
+    networks: [vault]
+    volumes:
+      - ./bao.hcl:/etc/bao.hcl:ro
+      - ./secrets/bao.crt:/run/secrets/bao.crt:ro
+      - ./secrets/bao.key:/run/secrets/bao.key:ro
+      - vault:/openbao/file
+networks:
+  data: {internal: true}
+  proxy: {internal: true}
+  monitor: {internal: true}
+  vault: {internal: true}
+  console: {}
+  egress: {}
+volumes: {pg: {}, certificates: {}, caddy_config: {}, metrics: {}, grafana: {}, vault: {}}
+secrets:
+  pg_admin: {file: ./secrets/pg_admin}
+  app_password: {file: ./secrets/app_password}
+  identity_password: {file: ./secrets/identity_password}
+  admin_password: {file: ./secrets/admin_password}
+  database_url: {file: ./secrets/database_url}
+  redis_url: {file: ./secrets/redis_url}
+  cache_password: {file: ./secrets/cache_password}
+  redis_conf: {file: ./secrets/redis.conf}
+  livekit_yaml: {file: ./secrets/livekit.yaml}
+  livekit_key: {file: ./secrets/livekit_key}
+  livekit_secret: {file: ./secrets/livekit_secret}
+  grafana_password: {file: ./secrets/grafana_password}

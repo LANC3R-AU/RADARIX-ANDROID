@@ -1,0 +1,13 @@
+services:
+  edge:
+    ports: !override ["127.0.0.1:443:443","127.0.0.1:9443:9443"]
+    volumes:
+      - ./local.conf:/etc/caddy/tls.conf:ro
+      - ./secrets/tls.crt:/run/secrets/tls.crt:ro
+      - ./secrets/tls.key:/run/secrets/tls.key:ro
+  api:
+    environment:
+      SSL_CERT_FILE: /run/secrets/tls.crt
+    volumes: ["./secrets/tls.crt:/run/secrets/tls.crt:ro"]
+  livekit:
+    ports: !override ["127.0.0.1:7881:7881/tcp","127.0.0.1:7882:7882/udp"]

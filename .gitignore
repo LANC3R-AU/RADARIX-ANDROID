@@ -4,3 +4,15 @@ local.properties
 *.jks
 *.keystore
 .kotlin/
+.env
+.env.*
+!.env.example
+secrets/
+node_modules/
+__pycache__/
+.pytest_cache/
+*.pem
+*.key
+*.db
+admin/dist/
+.venv/

@@ -32,7 +32,7 @@ fun MediaController.toggle(default: Channel?) {
     }
 }
 
-private fun Context.connections() = callbackFlow {
+fun Context.connections() = callbackFlow {
     val manager = getSystemService(ConnectivityManager::class.java)
     fun report() {
         val c = manager.getNetworkCapabilities(manager.activeNetwork)
@@ -68,6 +68,9 @@ enum class Page(val title: String) {
     History("History"),
     Settings("Settings"),
     Player("Player"),
+    Networks("Private networks"),
+    Updates("Update centre"),
+    About("About & legal"),
 }
 
 data class Filters(
@@ -85,6 +88,7 @@ class RadioModel(private val app: RadarApp, val repo: Repository, val engine: En
         app.connections()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Checking network")
     val notice = repo.error
+    val updater = Updates(app, viewModelScope)
     val ready = MutableStateFlow(false)
     private val connection = app.controller()
     private var player: MediaController? = null
@@ -165,6 +169,7 @@ class RadioModel(private val app: RadarApp, val repo: Repository, val engine: En
 
     fun wipe() = task {
         stop()
+        updater.reset()
         repo.wipe()
         filters.value = Filters()
         page.value = Page.Home
@@ -191,8 +196,9 @@ class RadioModel(private val app: RadarApp, val repo: Repository, val engine: En
                 val o = Options.parse(data.toString("UTF-8"))
                 repo.update {
                     o.copy(
+                        origin = it.origin,
                         startup =
-                            o.startup.takeIf { repo.library.value?.find(it) != null }.orEmpty()
+                            o.startup.takeIf { repo.library.value?.find(it) != null }.orEmpty(),
                     )
                 }
             }

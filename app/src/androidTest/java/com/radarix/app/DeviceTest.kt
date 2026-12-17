@@ -98,10 +98,17 @@ class DeviceTest {
             withTimeout(10000) { app.engine.health.first { it.id == null } }
             val observer = withTimeout(12000) { app.controller().await() }
             withContext(Dispatchers.Main) {
-                try { assertEquals(0, observer.mediaItemCount) } finally { observer.release() }
+                try {
+                    assertEquals(0, observer.mediaItemCount)
+                } finally {
+                    observer.release()
+                }
             }
         } finally {
-            withContext(Dispatchers.Main) { controller.clearMediaItems();controller.release() }
+            withContext(Dispatchers.Main) {
+                controller.clearMediaItems()
+                controller.release()
+            }
             app.repository.remove(fixture.id)
         }
     }
@@ -110,7 +117,10 @@ class DeviceTest {
     fun refusedConnectionRetriesThenCancelsOnStop() = runBlocking {
         val app = compose.activity.application as RadarApp
         // Reserve then close an ephemeral loopback port. No external requests or test audio.
-        val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val port =
+            java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use {
+                it.localPort
+            }
         val fixture = Channel("Transport test", "https://127.0.0.1:$port/")
         val controller = withTimeout(12000) { app.controller().await() }
         try {
@@ -121,9 +131,12 @@ class DeviceTest {
                 controller.prepare()
                 controller.play()
             }
-            val failure = withTimeout(45000) {
-                app.engine.health.first { it.id == fixture.id && it.retry.startsWith("Retry 2 ") }
-            }
+            val failure =
+                withTimeout(45000) {
+                    app.engine.health.first {
+                        it.id == fixture.id && it.retry.startsWith("Retry 2 ")
+                    }
+                }
             assertTrue(failure.error.isNotBlank())
             assertFalse(failure.playing)
             withContext(Dispatchers.Main) {
@@ -144,5 +157,18 @@ class DeviceTest {
             }
             app.repository.remove(fixture.id)
         }
+    }
+
+    @Test
+    fun releaseChannelsAndPackageCheck() {
+        val raw =
+            """[{"tag_name":"v2.0.0-rc.1","prerelease":true,"assets":[{"name":"RADARIX-v2.0.0-rc.1.apk"},{"name":"SHA256SUMS"}]},{"tag_name":"v1.1.0","assets":[{"name":"RADARIX-v1.1.0.apk"},{"name":"SHA256SUMS"}]}]"""
+        assertEquals("v1.1.0", releases(raw, false)?.tag)
+        assertEquals("v2.0.0-rc.1", releases(raw, true)?.tag)
+        assertNull(releases(raw.replace("SHA256SUMS", "invalid"), true))
+        val app = compose.activity.application
+        assertFalse(
+            compatible(app, java.io.File(app.applicationInfo.sourceDir), BuildConfig.VERSION_NAME)
+        )
     }
 }
