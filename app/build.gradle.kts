@@ -16,8 +16,20 @@ android {
         versionName = "1.0.0-rc1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true; buildConfig = true }
-    buildTypes { release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -37,6 +49,7 @@ dependencies {
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
 dependencies {
     implementation("androidx.room:room-runtime:2.7.2")
     implementation("androidx.room:room-ktx:2.7.2")
@@ -45,6 +58,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.core:core-splashscreen:1.0.1")
+    implementation("com.google.guava:guava:33.7.2-android")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
@@ -57,10 +71,17 @@ dependencies {
 tasks.register("runtimeInventory") {
     val runtime = configurations.named("releaseRuntimeClasspath")
     doLast {
-        val components = runtime.get().resolvedConfiguration.resolvedArtifacts.map {
-            val id = it.moduleVersion.id
-            "${id.group}:${id.name}:${id.version}"
-        }.distinct().sorted()
+        val components =
+            runtime
+                .get()
+                .resolvedConfiguration
+                .resolvedArtifacts
+                .map {
+                    val id = it.moduleVersion.id
+                    "${id.group}:${id.name}:${id.version}"
+                }
+                .distinct()
+                .sorted()
         require(components.isNotEmpty())
         layout.buildDirectory.file("runtime.txt").get().asFile.apply {
             parentFile.mkdirs()

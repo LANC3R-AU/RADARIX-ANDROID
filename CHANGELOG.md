@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0-rc1
+
+- Introduced a ViewModel, constructor injection, lifecycle-aware Flows, Room and DataStore. Migrated prior preferences and protected saved stream URLs with Android Keystore.
+- Added dashboard, player, adaptive layouts, light and AMOLED options, collections, startup selection, saved regions, settings transfer and deletion.
+- Added Rescue tagging, offline city discovery and optional approximate location. Locations are public city references.
+- Added Media3 library browsing, adjustable forward buffering, sleep timer, session diagnostics, Quick Settings tile, playback widget, splash screen, adaptive icon and screen deep links.
+- Added release shrinking, bundles, OSV inventory checks, Android emulator jobs and APK/AAB signing with checksums. Pinned patched Guava for GHSA-xxph-c9ww-hj94.
+- Documented privacy, terms, provider rights, deployment, QA and store copy. Provider-managed streams remain external.
+
 ## 0.2.0
 
 - Rebuilt the interface with Compose and Material 3, dark surfaces and teal controls.
