@@ -39,7 +39,11 @@ class MainActivity : ComponentActivity() {
                         }
                 )
             LaunchedEffect(vm) {
-                if (savedInstanceState == null)
+                if (savedInstanceState == null && intent.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
+                    // An exported Activity can receive untrusted intents. Show matches for selection.
+                    vm.browse("Custom")
+                    vm.filters.value = Filters(query = intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty().take(120))
+                } else if (savedInstanceState == null)
                     when (intent.data?.host) {
                         "browse" ->
                             vm.browse(

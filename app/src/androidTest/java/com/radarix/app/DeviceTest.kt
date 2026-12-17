@@ -105,4 +105,44 @@ class DeviceTest {
             app.repository.remove(fixture.id)
         }
     }
+
+    @Test
+    fun refusedConnectionRetriesThenCancelsOnStop() = runBlocking {
+        val app = compose.activity.application as RadarApp
+        // Reserve then close an ephemeral loopback port. No external requests or test audio.
+        val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val fixture = Channel("Transport test", "https://127.0.0.1:$port/")
+        val controller = withTimeout(12000) { app.controller().await() }
+        try {
+            app.repository.add(fixture)
+            withTimeout(10000) { app.repository.library.first { it?.find(fixture.id) != null } }
+            withContext(Dispatchers.Main) {
+                controller.setMediaItem(fixture.media())
+                controller.prepare()
+                controller.play()
+            }
+            val failure = withTimeout(45000) {
+                app.engine.health.first { it.id == fixture.id && it.retry.startsWith("Retry 2 ") }
+            }
+            assertTrue(failure.error.isNotBlank())
+            assertFalse(failure.playing)
+            withContext(Dispatchers.Main) {
+                controller.pause()
+                controller.stop()
+                controller.clearMediaItems()
+            }
+            withTimeout(5000) { app.engine.health.first { it.id == null } }
+            delay(2300)
+            assertTrue(app.engine.health.value.retry.isEmpty())
+            assertNull(app.engine.health.value.id)
+            assertFalse(app.repository.library.value!!.recent.contains(fixture))
+        } finally {
+            withContext(Dispatchers.Main) {
+                controller.pause()
+                controller.clearMediaItems()
+                controller.release()
+            }
+            app.repository.remove(fixture.id)
+        }
+    }
 }

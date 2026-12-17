@@ -63,6 +63,7 @@ fun Channel.media(withUri: Boolean = false) =
         .apply { if (withUri) setUri(url) }
         .build()
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class Catalogue(private val repo: Repository, private val scope: CoroutineScope) :
     MediaLibrarySession.Callback {
     private val root =
@@ -104,6 +105,26 @@ private class Catalogue(private val repo: Repository, private val scope: Corouti
             )
         }
 
+    private suspend fun search(query: String) =
+        streams().filter { it.name.contains(query.trim(), ignoreCase = true) }
+
+    override fun onSearch(
+        session: MediaLibrarySession, browser: ControllerInfo, query: String, params: LibraryParams?
+    ): ListenableFuture<LibraryResult<Void>> = scope.future {
+        session.notifySearchResultChanged(browser, query, search(query).size, params)
+        LibraryResult.ofVoid(params)
+    }
+
+    override fun onGetSearchResult(
+        session: MediaLibrarySession, browser: ControllerInfo, query: String,
+        page: Int, pageSize: Int, params: LibraryParams?
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+        val results = search(query)
+        val offset = (page.toLong() * pageSize).coerceIn(0, results.size.toLong()).toInt()
+        LibraryResult.ofItemList(results.drop(offset).take(pageSize.coerceAtLeast(0)).map { it.media() }, params)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onGetItem(
         session: MediaLibrarySession,
         browser: ControllerInfo,
@@ -124,7 +145,12 @@ private class Catalogue(private val repo: Repository, private val scope: Corouti
         scope.future {
             // Always resolve local IDs. Never follow a URI supplied by an external controller.
             val allowed = streams().associateBy { it.id }
-            mediaItems.take(100).mapNotNull { allowed[it.mediaId]?.media(true) }
+            mediaItems.take(100).mapNotNull { request ->
+                val query = request.requestMetadata.searchQuery
+                val match = if (query == null) allowed[request.mediaId] else
+                    allowed.values.firstOrNull { it.name.contains(query.trim(), ignoreCase = true) }
+                match?.media(true)
+            }
         }
 }
 
@@ -223,6 +249,7 @@ class RadioService : MediaLibraryService(), Player.Listener {
         when (state) {
             Player.STATE_ENDED -> scheduleRetry()
             Player.STATE_BUFFERING -> cancelRetry()
+            Player.STATE_IDLE, Player.STATE_READY -> Unit
         }
     }
 

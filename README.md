@@ -30,7 +30,7 @@ Deep links open screens without accepting stream URLs or auto-playing audio. Try
 Install JDK 17, Gradle 8.9, Android SDK platform 35, platform tools and build tools 34.0.0. Set ANDROID_HOME or sdk.dir in local.properties. From the repository root run:
 
 ```sh
-gradle test assembleDebug assembleRelease bundleRelease runtimeInventory
+gradle test lintDebug assembleDebug assembleRelease bundleRelease runtimeInventory
 python3 scripts/check-dependencies.py
 gradle connectedDebugAndroidTest
 ```
